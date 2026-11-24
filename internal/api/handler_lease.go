@@ -92,6 +92,17 @@ func HandleListLeases(cp *service.ControlPlaneService) http.HandlerFunc {
 			leases = filtered
 		}
 
+		// Older dashboards send search instead of the fuzzy account filter.
+		if search := strings.TrimSpace(r.URL.Query().Get("search")); search != "" {
+			search = strings.ToLower(search)
+			filtered := make([]service.LeaseResponse, 0, len(leases))
+			for _, lease := range leases {
+				if strings.Contains(strings.ToLower(lease.Account), search) {
+					filtered = append(filtered, lease)
+				}
+			}
+			leases = filtered
+		}
 		sorting, ok := parseSortingOrWriteInvalid(w, r, []string{"account", "expiry", "last_accessed"}, "expiry", "asc")
 		if !ok {
 			return
@@ -141,11 +152,67 @@ func HandleDeleteLease(cp *service.ControlPlaneService) http.HandlerFunc {
 			writeServiceError(w, err)
 			return
 		}
-		if err := cp.DeleteLease(platformID, account); err != nil {
+		if created := PathParam(r, "created"); created != "" {
+			err = cp.DeleteObservedLease(platformID, account, PathParam(r, "node"), created)
+		} else {
+			err = cp.DeleteLease(platformID, account)
+		}
+		if err != nil {
 			writeServiceError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func HandleInheritLeaseIfAbsent(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		platformID, ok := requireUUIDPathParam(w, r, "id", "platform_id")
+		if !ok {
+			return
+		}
+		var req service.InheritLeaseIfAbsentRequest
+		if err := DecodeBody(r, &req); err != nil {
+			writeDecodeBodyError(w, err)
+			return
+		}
+		if err := cp.InheritLeaseIfAbsent(platformID, PathParam(r, "account"), req); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func HandleRotateLease(cp *service.ControlPlaneService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		platformID, ok := requireUUIDPathParam(w, r, "id", "platform_id")
+		if !ok {
+			return
+		}
+		account, err := validateAccountPath(r)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		var req service.RotateLeaseRequest
+		if err := DecodePreferenceBody(r, &req); err != nil {
+			writeDecodeBodyError(w, err)
+			return
+		}
+		result, err := cp.RotateLease(platformID, account, req)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		status := http.StatusOK
+		switch result.Status {
+		case "stale_lease":
+			status = http.StatusConflict
+		case "no_alternative":
+			status = http.StatusUnprocessableEntity
+		}
+		WriteJSON(w, status, result)
 	}
 }
 
