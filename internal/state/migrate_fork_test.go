@@ -73,10 +73,10 @@ func seedUpgradeRows(t *testing.T, db *sql.DB, labels bool) {
 	}
 }
 
-func assertUpgradeRows(t *testing.T, db *sql.DB, labels bool) {
+func assertUpgradeRows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	var version, dirty int
-	if err := db.QueryRow(`SELECT version,dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != 11 || dirty != 0 {
+	if err := db.QueryRow(`SELECT version,dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != stateLatestVersion || dirty != 0 {
 		t.Fatalf("migration metadata %d/%d: %v", version, dirty, err)
 	}
 	var ttl, updated, created, delay int64
@@ -89,14 +89,8 @@ func assertUpgradeRows(t *testing.T, db *sql.DB, labels bool) {
 	if err := validateChainSchema(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateLeaseLabelSchema(db); err != nil {
-		t.Fatal(err)
-	}
-	if labels {
-		var label string
-		if err := db.QueryRow(`SELECT display_name FROM lease_display_names WHERE platform_id='p' AND account='account'`).Scan(&label); err != nil || label != "manual" {
-			t.Fatalf("label lost: %q %v", label, err)
-		}
+	if exists, err := hasTable(db, "lease_display_names"); err != nil || exists {
+		t.Fatalf("obsolete label table still present: %v", err)
 	}
 }
 
@@ -119,7 +113,7 @@ func TestForkStateMigrationHistoricalLineages(t *testing.T) {
 				if err := MigrateStateDB(db); err != nil {
 					t.Fatal(err)
 				}
-				assertUpgradeRows(t, db, fixture.labels)
+				assertUpgradeRows(t, db)
 			}
 		})
 	}
@@ -150,7 +144,7 @@ func TestForkStateMigrationRepairRollbackAndResume(t *testing.T) {
 	if err := MigrateStateDB(db); err != nil {
 		t.Fatal(err)
 	}
-	assertUpgradeRows(t, db, true)
+	assertUpgradeRows(t, db)
 }
 
 func TestForkStateMigrationRejectsUnknownAndDirtySchemas(t *testing.T) {

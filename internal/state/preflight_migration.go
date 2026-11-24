@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-// StateMigrationProof approves only the additive 9/10 -> 11 lineages. It is
+// StateMigrationProof approves the known state lineages through version 12. It is
 // evidence about a private candidate copy, never a live writer certificate.
 type StateMigrationProof struct {
 	FromVersion    int    `json:"from_version"`
@@ -23,14 +23,14 @@ type StateMigrationProof struct {
 }
 
 type preflightStateSchema struct {
-	proof         StateMigrationProof
-	chain, labels bool
-	columns       map[string][]string
+	proof   StateMigrationProof
+	chain   bool
+	columns map[string][]string
 }
 
 // MigrateStateDBForPreflight freezes original typed business rows before the
 // migration. Both schemas must exactly match committed, known DDL; migration
-// metadata, new false chain flags and an empty new labels table are the only
+// metadata, new false chain flags and removal of the obsolete label table are the only
 // approved changes. Normal bootstrap/repair must run AFTER this proof.
 func MigrateStateDBForPreflight(ctx context.Context, db *sql.DB) (*StateMigrationProof, error) {
 	if err := ctx.Err(); err != nil {
@@ -74,7 +74,7 @@ func preflightMigrationVersion(ctx context.Context, db *sql.DB) (int, error) {
 		return 0, err
 	}
 	if count != 1 || version < 9 || version > stateLatestVersion {
-		return 0, errors.New("preflight requires one known migration version 9 through 11")
+		return 0, errors.New("preflight requires one known migration version 9 through 12")
 	}
 	return version, nil
 }
@@ -193,19 +193,18 @@ func inspectPreflightState(ctx context.Context, db *sql.DB) (*preflightStateSche
 		lineage = "upstream-chain-10"
 	case version == 10 && chain && labels:
 		lineage = "fork-repaired-10"
-	case version == 11 && chain && labels:
-		lineage = "current-11"
+	case version == stateVersionLeaseDisplayNames && chain && labels:
+		lineage = "labels-11"
+	case version == 12 && chain && !labels:
+		lineage = "current-12"
 	default:
 		return nil, errors.New("preflight migration version and schema lineage disagree")
 	}
 	if err := requirePreflightSchema(ctx, db, chain, labels); err != nil {
 		return nil, err
 	}
-	before := &preflightStateSchema{proof: StateMigrationProof{FromVersion: version, ToVersion: stateLatestVersion, Lineage: lineage}, chain: chain, labels: labels, columns: make(map[string][]string)}
-	for _, table := range []string{"system_config", "platforms", "subscriptions", "account_header_rules", "endpoints", "lease_display_names"} {
-		if table == "lease_display_names" && !labels {
-			continue
-		}
+	before := &preflightStateSchema{proof: StateMigrationProof{FromVersion: version, ToVersion: stateLatestVersion, Lineage: lineage}, chain: chain, columns: make(map[string][]string)}
+	for _, table := range []string{"system_config", "platforms", "subscriptions", "account_header_rules", "endpoints"} {
 		rows, err := db.QueryContext(ctx, "SELECT * FROM "+quotePreflightIdentifier(table)+" LIMIT 0")
 		if err != nil {
 			return nil, err
@@ -283,7 +282,7 @@ func verifyPreflightStateMigration(ctx context.Context, db *sql.DB, before *pref
 	if err != nil || version != stateLatestVersion {
 		return errors.New("preflight migration did not produce clean current metadata")
 	}
-	if err := requirePreflightSchema(ctx, db, true, true); err != nil {
+	if err := requirePreflightSchema(ctx, db, true, false); err != nil {
 		return err
 	}
 	digest, err := preflightBusinessDigest(ctx, db, before.columns)
@@ -294,12 +293,6 @@ func verifyPreflightStateMigration(ctx context.Context, db *sql.DB, before *pref
 		var invalid int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM subscriptions WHERE typeof(chain_proxy)!='integer' OR chain_proxy!=0 OR typeof(chain_relay)!='integer' OR chain_relay!=0`).Scan(&invalid); err != nil || invalid != 0 {
 			return errors.New("preflight migration changed new chain defaults")
-		}
-	}
-	if !before.labels {
-		var count int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM lease_display_names`).Scan(&count); err != nil || count != 0 {
-			return errors.New("preflight migration populated new display names")
 		}
 	}
 	return ctx.Err()
