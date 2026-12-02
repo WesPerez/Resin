@@ -167,3 +167,25 @@ jobs:
           name: image-metadata
           path: image-metadata.json
           if-no-files-found: error
+
+      - name: Export the verified native Linux binary
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/wesperez/resin@$IMAGE_DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          extractor=$(docker create --platform linux/amd64 --entrypoint /bin/true "$image")
+          trap 'docker rm "$extractor" >/dev/null' EXIT
+          mkdir native-runtime
+          docker cp "$extractor:/usr/local/bin/resin" native-runtime/resin
+          cp image-metadata.json native-runtime/
+          (cd native-runtime && sha256sum resin > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resin-native-linux-amd64
+          path: native-runtime/
+          if-no-files-found: error
