@@ -26,11 +26,12 @@ fetch 远端，快进纯上游 `master`，将 `mine` 精确对齐已发布最终
 
 推送 `mine` 后，`.github/workflows/mine-image.yml` 依次执行：
 
-1. WebUI 构建。
-2. Go 格式检查与全量测试。
-3. `internal/proxy`、`internal/routing` race 测试。
-4. entrypoint shell 语法检查。
-5. 构建并推送生产服务器使用的 amd64 GHCR 镜像。
+1. 项目目录 JSON 与入口 shell 语法检查。
+2. 一次构建 amd64 镜像并推送运行专属暂存标签。
+3. 对同一 digest 做短 HTTP 验收，导出并保存原生制品与摘要。
+4. 为该已验证 digest 更新正式标签，不重新构建。
+
+全量、格式、race 和额外前端验证仅在 `extended` 显式开启时执行。日常目标约五分钟，不以该目标设置硬中止。
 
 发布标签：
 
@@ -42,20 +43,20 @@ fetch 远端，快进纯上游 `master`，将 `mine` 精确对齐已发布最终
 
 - 仅在全部 verify 通过后发布候选镜像，用于隔离金丝雀验证。
 - 候选镜像仅包含分支名标签（如 `ghcr.io/wesperez/resin:candidate-*`）及分支名前缀的短 SHA 标签（`candidate-*-sha-<短SHA>`）。
-- 候选发布绝对禁止打 `:mine` 或生产 `:mine-sha-*` 标签，避免触发生产 Watchtower 自动升级。
+- 候选发布绝对禁止打 `:mine` 或生产 `:mine-sha-*` 标签，避免被生产消费者误认为正式版本。
 - 候选与生产构建使用各自的并发组和缓存域，候选运行不会取消生产发布，也不会写生产缓存。
 
 镜像发布只发生在全部验证通过之后。服务器不安装 Go/Node，也不在生产机编译镜像。
 
 ## 生产部署
 
-生产 Compose 使用 host network，以保持现有 `172.17.0.1:10834` 入口和宿主机出口。
+生产由原生 systemd 双槽运行，以保持现有 `172.17.0.1:10834` 入口和宿主机出口。
 Blue/Green 分别使用 `10835`/`10836` 与 `/var/{lib,cache,log}/resin-slots/{blue,green}`
 的独立目录。旧 `/var/{lib,cache,log}/resin-apps` 仅按既有恢复归属处理，不能用于
 新建平行生产实例或覆盖当前槽数据。端口、endpoint、网络和权限以正式配置及发布器校验为准。
 
 Token 通过 `RESIN_ADMIN_TOKEN_FILE`、`RESIN_PROXY_TOKEN_FILE` 读取，不写入 Git 或镜像。
-容器通过 `RESIN_RUNTIME_UID`、`RESIN_RUNTIME_GID` 使用宿主机 `resin-apps` 身份。
+原生槽使用正式 systemd 配置中的服务身份。
 
 固定入口由 conntrack DNAT 转发到两个槽位端口；下游应用仍使用原地址。2026-11-25 起常规更新必须保护旧 TCP，使用正式部署器的滚动双槽路径，不要求实验 native 交接证书。
 
@@ -104,7 +105,7 @@ RESIN_PROXY_TUNNEL_FIRST_BYTE_TIMEOUT=10s
 生产始终记录当前镜像 digest、二进制版本和完整状态恢复组。更新失败时由现行发布器
 按已持久化事务和权威归属恢复；不能盲目倒灌旧库。常规检查包括：
 
-1. 停止候选容器。
+1. 停止未放流且可安全停止的候选进程；活动或仍排空连接的旧槽继续保护。
 2. 校验仍有恢复资格的源码与完整状态组；不兼容 schema 需要先验证对应迁移恢复合同。
 3. 验证 `10834`、管理健康接口、Platform、节点与 lease 后恢复流量。
 

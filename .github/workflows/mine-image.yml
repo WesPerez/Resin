@@ -132,7 +132,7 @@ jobs:
         file: ./Dockerfile
         push: true
         platforms: linux/amd64
-        tags: ${{ steps.meta.outputs.tags }}
+        tags: ghcr.io/wesperez/resin:ci-${{ github.run_id }}-${{ github.run_attempt }}
         labels: ${{ steps.meta.outputs.labels }}
         build-args: |
           VERSION=${{ env.SOURCE_REF_NAME }}
@@ -182,3 +182,16 @@ jobs:
         name: resin-native-linux-amd64
         path: native-runtime/
         if-no-files-found: error
+    - name: Publish verified image aliases without rebuilding
+      env:
+        IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        while IFS= read -r tag; do
+          test -n "$tag" || continue
+          docker buildx imagetools create --prefer-index=false --tag "$tag" "ghcr.io/wesperez/resin@$IMAGE_DIGEST"
+          actual=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)
+          test "$actual" = "$IMAGE_DIGEST"
+        done <<< "$IMAGE_TAGS"
