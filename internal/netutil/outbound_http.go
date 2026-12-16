@@ -36,6 +36,10 @@ type OutboundHTTPOptions struct {
 	// lifecycle for metrics. Set by probe callers to count outbound connections;
 	// left nil for download callers (GeoIP, subscription) to exclude from stats.
 	OnConnLifecycle func(op ConnLifecycleOp)
+	// MaxBodyBytes bounds buffered responses when positive.
+	MaxBodyBytes int64
+	// DiscardBody streams through EOF under the request deadline, without buffering.
+	DiscardBody bool
 }
 
 // OutboundHTTPResult retains the actual connection's relay on success and failure.
@@ -85,6 +89,11 @@ func HTTPGetViaOutbound(
 		DisableKeepAlives: true,
 		ForceAttemptHTTP2: true,
 	}
+	// This transport belongs to one fetch. net/http detaches connection setup
+	// from the request's cancellation so a shared transport can reuse the dial.
+	// Once this fetch returns, cancel its abandoned dial/TLS handshake as well
+	// as closing idle connections; DisableKeepAlives alone does not do that.
+	defer transport.CloseIdleConnections()
 
 	client := &http.Client{
 		Transport: transport,
@@ -127,13 +136,27 @@ func HTTPGetViaOutbound(
 		return result, fmt.Errorf("outbound fetch: unexpected status %d from %s", resp.StatusCode, url)
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return result, err
-	}
+	result.Body, err = readOutboundBody(resp.Body, opts)
+	return result, err
+}
 
-	result.Body = body
-	return result, nil
+func readOutboundBody(body io.Reader, opts OutboundHTTPOptions) ([]byte, error) {
+	if opts.DiscardBody {
+		// Still detect a truncated response, cancellation or stream failure.
+		_, err := io.Copy(io.Discard, body)
+		return nil, err
+	}
+	if opts.MaxBodyBytes > 0 {
+		body = io.LimitReader(body, opts.MaxBodyBytes+1)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	if opts.MaxBodyBytes > 0 && int64(len(data)) > opts.MaxBodyBytes {
+		return nil, fmt.Errorf("outbound fetch: response exceeds %d bytes", opts.MaxBodyBytes)
+	}
+	return data, nil
 }
 
 // connCloseHook wraps a net.Conn and calls onClose exactly once on Close.

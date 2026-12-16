@@ -35,6 +35,8 @@ type ProbeConfig struct {
 
 	// Fetcher executes HTTP via node hash. Injectable for testing.
 	Fetcher Fetcher
+	// LatencyFetcher may drain without buffering. Defaults to Fetcher.
+	LatencyFetcher Fetcher
 
 	// Interval thresholds — closures for hot-reload from RuntimeConfig.
 	MaxEgressTestInterval           func() time.Duration
@@ -63,6 +65,7 @@ type ProbeManager struct {
 	stopOnce       sync.Once
 	wg             sync.WaitGroup
 	fetcher        Fetcher
+	latencyFetcher Fetcher
 	workerCount    int
 	taskQueue      *probeTaskQueue
 	taskStates     *xsync.Map[probeTaskKey, *probeTaskState]
@@ -262,11 +265,15 @@ func NewProbeManager(cfg ProbeConfig) *ProbeManager {
 		}
 	}
 
+	if cfg.LatencyFetcher == nil {
+		cfg.LatencyFetcher = cfg.Fetcher
+	}
 	return &ProbeManager{
 		ensureOutbound:                  cfg.EnsureOutbound,
 		pool:                            cfg.Pool,
 		stopCh:                          make(chan struct{}),
 		fetcher:                         cfg.Fetcher,
+		latencyFetcher:                  cfg.LatencyFetcher,
 		workerCount:                     conc,
 		taskQueue:                       newProbeTaskQueue(queueCap, queueCap, cfg.ChooseNormalWhenBoth),
 		taskStates:                      xsync.NewMap[probeTaskKey, *probeTaskState](),
@@ -416,7 +423,7 @@ type LatencyProbeResult struct {
 
 // ProbeLatencySync performs a blocking latency probe and returns the results.
 func (m *ProbeManager) ProbeLatencySync(hash node.Hash) (*LatencyProbeResult, error) {
-	if m.fetcher == nil {
+	if m.latencyFetcher == nil {
 		return nil, fmt.Errorf("no probe fetcher configured")
 	}
 	select {
@@ -805,7 +812,7 @@ func (m *ProbeManager) probeEgress(hash node.Hash, entry *node.NodeEntry) {
 // probeLatency performs a latency probe against a node using the configured test URL.
 // Writes back: RecordResult, RecordLatency.
 func (m *ProbeManager) probeLatency(hash node.Hash, entry *node.NodeEntry, testURL string) {
-	if m.fetcher == nil {
+	if m.latencyFetcher == nil {
 		return
 	}
 
@@ -862,7 +869,7 @@ func (m *ProbeManager) performLatencyProbe(hash node.Hash, testURL string) error
 		return fmt.Errorf("node not found")
 	}
 	version := entry.RoutingVersion()
-	result, err := m.fetcher(hash, testURL)
+	result, err := m.latencyFetcher(hash, testURL)
 	message := ""
 	success := err == nil
 	f := node.Feedback{Target: netutil.ExtractDomain(testURL), LastError: &message, Err: err, Relay: result.Relay}

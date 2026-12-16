@@ -165,7 +165,10 @@ func TestProbeLatency_Success(t *testing.T) {
 	mgr := NewProbeManager(ProbeConfig{
 		Pool: pool,
 		Fetcher: func(_ node.Hash, url string) (netutil.OutboundHTTPResult, error) {
-			return netutil.OutboundHTTPResult{Body: []byte("OK"), Latency: 50 * time.Millisecond}, nil
+			return netutil.OutboundHTTPResult{}, errors.New("latency probe used the egress fetcher")
+		},
+		LatencyFetcher: func(_ node.Hash, url string) (netutil.OutboundHTTPResult, error) {
+			return netutil.OutboundHTTPResult{Latency: 50 * time.Millisecond}, nil
 		},
 	})
 

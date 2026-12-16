@@ -262,11 +262,8 @@ func newTopologyRuntime(
 	)
 	outboundMgr.SetRelayPicker(relaySelector.Pick)
 
-	probeMgr := probe.NewProbeManager(probe.ProbeConfig{
-		EnsureOutbound: outboundMgr.EnsureNodeOutbound,
-		Pool:           pool,
-		Concurrency:    envCfg.ProbeConcurrency,
-		Fetcher: func(hash node.Hash, url string) (netutil.OutboundHTTPResult, error) {
+	probeFetcher := func(discard bool, limit int64) probe.Fetcher {
+		return func(hash node.Hash, url string) (netutil.OutboundHTTPResult, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), envCfg.ProbeTimeout)
 			defer cancel()
 			entry, ok := pool.GetEntry(hash)
@@ -279,13 +276,22 @@ func newTopologyRuntime(
 			}
 			return netutil.HTTPGetViaOutbound(ctx, *outboundPtr, url, netutil.OutboundHTTPOptions{
 				RequireStatusOK: false,
+				MaxBodyBytes:    limit,
+				DiscardBody:     discard,
 				OnConnLifecycle: func(op netutil.ConnLifecycleOp) {
 					if onProbeConnLifecycle != nil {
 						onProbeConnLifecycle(op)
 					}
 				},
 			})
-		},
+		}
+	}
+	probeMgr := probe.NewProbeManager(probe.ProbeConfig{
+		EnsureOutbound: outboundMgr.EnsureNodeOutbound,
+		Pool:           pool,
+		Concurrency:    envCfg.ProbeConcurrency,
+		Fetcher:        probeFetcher(false, 64<<10),
+		LatencyFetcher: probeFetcher(true, 0),
 		MaxEgressTestInterval: func() time.Duration {
 			return time.Duration(runtimeConfigSnapshot(runtimeCfg).MaxEgressTestInterval)
 		},
