@@ -9,3 +9,5 @@ webui/dist
 *.log
 .data/
 .devcontainer/
+.git
+.ci-go-cache

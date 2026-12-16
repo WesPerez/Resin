@@ -17,14 +17,27 @@ RUN apk add --no-cache git
 COPY go.mod go.sum ./
 RUN go mod download
 
-COPY . ./
+COPY cmd ./cmd
+COPY internal ./internal
+COPY webui/embed.go ./webui/embed.go
 COPY --from=web-builder /src/webui/dist ./webui/dist
+
+# The production build can verify schema changes using this same Go cache.
+ARG CHECK_FORK=false
+RUN --mount=type=cache,id=resin-go-build,target=/root/.cache/go-build \
+  if [ "$CHECK_FORK" = true ]; then \
+    CGO_ENABLED=0 go test -short -trimpath -tags "with_quic with_wireguard with_grpc with_utls with_embedded_tor with_naive_outbound" \
+      -run '^(TestFork|TestPreflightMigration|TestSubscription(DefaultRouting|Chain)|TestHTTPGetViaOutbound|TestOutboundProbeBody|TestProbe(Egress|Latency)_)' \
+      -bench '^BenchmarkOutboundProbeBody$' -benchtime=50x -benchmem \
+      ./internal/state ./internal/netutil ./internal/probe || exit 1; \
+  fi
 
 ARG VERSION
 ARG GIT_COMMIT
 ARG BUILD_TIME=unknown
 
-RUN CGO_ENABLED=0 go build -trimpath -tags "with_quic with_wireguard with_grpc with_utls" \
+RUN --mount=type=cache,id=resin-go-build,target=/root/.cache/go-build \
+  CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags "with_quic with_wireguard with_grpc with_utls with_embedded_tor with_naive_outbound" \
   -ldflags="-s -w \
   -X github.com/Resinat/Resin/internal/buildinfo.Version=${VERSION} \
   -X github.com/Resinat/Resin/internal/buildinfo.GitCommit=${GIT_COMMIT} \
