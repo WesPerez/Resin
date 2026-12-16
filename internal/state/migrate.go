@@ -30,7 +30,7 @@ const (
 	stateVersionPlatformRegexFilterRules         = 9
 	stateVersionSubscriptionChainProxy           = 10
 	stateVersionSubscriptionDefaultRouting       = 11
-	stateLatestVersion                           = stateVersionSubscriptionDefaultRouting
+	stateLatestVersion                           = 12
 	stateLegacyBaselineVersion                   = stateVersionAddFixedAccountHeader
 
 	stateBaseSchemaMigration = stateMigrationsPath + "/000001_state_base.up.sql"
@@ -95,7 +95,7 @@ func prepareLegacyStateBaseline(db *sql.DB, driver migratedb.Driver) error {
 		return err
 	}
 	if hasVersion {
-		return nil
+		return repairForkState(db, driver)
 	}
 
 	hasPlatforms, err := hasTable(db, "platforms")
