@@ -94,6 +94,26 @@ func seedSharedNodeAcrossSubscriptions(
 	cp.Pool.AddNodeFromSub(hash, raw, newer.ID)
 }
 
+func TestLeaseDistinguishesMissingNodeFromUntaggedNode(t *testing.T) {
+	cp, plat := newLeaseInheritanceTestService()
+	raw := json.RawMessage(`{"type":"ss","server":"198.51.100.10","port":443}`)
+	hash := node.HashFromRawOptions(raw)
+	seedLease(t, cp, model.Lease{
+		PlatformID: plat.ID, Account: "app-42", NodeHash: hash.Hex(), EgressIP: "192.0.2.1",
+		CreatedAtNs: time.Now().UnixNano(), ExpiryNs: time.Now().Add(time.Hour).UnixNano(),
+	})
+	for _, missing := range []bool{true, false} {
+		if !missing {
+			cp.Pool.AddNodeFromSub(hash, raw, "untagged")
+		}
+		rows, err := cp.ListLeases(plat.ID)
+		if err != nil || len(rows) != 1 || rows[0].NodeMissing != missing || rows[0].NodeTag != "" ||
+			rows[0].EgressIP != "192.0.2.1" || rows[0].NodeHash != hash.Hex() {
+			t.Fatalf("missing=%v: got %+v, %v", missing, rows, err)
+		}
+	}
+}
+
 func TestGetLease_NodeTagUsesEarliestSubscriptionThenMinTag(t *testing.T) {
 	cp, plat := newLeaseInheritanceTestService()
 

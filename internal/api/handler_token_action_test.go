@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -181,4 +182,82 @@ func TestTokenActionInheritLease_InvalidArguments(t *testing.T) {
 		t.Fatalf("same account status: got %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
 	assertErrorCode(t, rec, "INVALID_ARGUMENT")
+}
+
+func TestAdminInheritLeaseIfAbsent(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+	id := mustCreatePlatform(t, srv, "guarded-inherit")
+	path := "/api/v1/platforms/" + id + "/leases/new-account/actions/inherit-if-absent"
+	now := time.Now()
+	source := model.Lease{
+		PlatformID: id, Account: "old-account",
+		NodeHash: node.HashFromRawOptions([]byte(`{"id":"guarded-inherit"}`)).Hex(),
+		EgressIP: "203.0.113.10", CreatedAtNs: now.Add(-time.Minute).UnixNano(),
+		ExpiryNs: now.Add(time.Hour).UnixNano(), LastAccessedNs: now.UnixNano(),
+	}
+	body := map[string]string{
+		"parent_account": source.Account, "expected_node_hash": source.NodeHash,
+		"expected_egress_ip": source.EgressIP, "expected_created_at_ns": strconv.FormatInt(source.CreatedAtNs, 10),
+	}
+	post := func(authed bool, want int) {
+		t.Helper()
+		rec := doJSONRequest(t, srv, http.MethodPost, path, body, authed)
+		if rec.Code != want {
+			t.Fatalf("status: got %d, want %d, body=%s", rec.Code, want, rec.Body.String())
+		}
+	}
+	targetKey := model.LeaseKey{PlatformID: id, Account: "new-account"}
+	assertAbsent := func() {
+		t.Helper()
+		if got := cp.Router.ReadLease(targetKey); got != nil {
+			t.Fatalf("unexpected target: %+v", got)
+		}
+	}
+	if err := cp.Router.UpsertLease(source); err != nil {
+		t.Fatal(err)
+	}
+	post(false, http.StatusUnauthorized)
+	assertAbsent()
+	for _, tc := range []struct{ field, stale string }{
+		{"expected_node_hash", node.HashFromRawOptions([]byte(`{"id":"different-node"}`)).Hex()},
+		{"expected_created_at_ns", strconv.FormatInt(source.CreatedAtNs-1, 10)},
+		{"expected_egress_ip", "203.0.113.11"},
+	} {
+		good := body[tc.field]
+		body[tc.field] = tc.stale
+		post(true, http.StatusConflict)
+		assertAbsent()
+		body[tc.field] = good
+	}
+	expired := source
+	expired.ExpiryNs = now.Add(-time.Second).UnixNano()
+	if err := cp.Router.UpsertLease(expired); err != nil {
+		t.Fatal(err)
+	}
+	post(true, http.StatusConflict)
+	assertAbsent()
+	if err := cp.Router.UpsertLease(source); err != nil {
+		t.Fatal(err)
+	}
+	post(true, http.StatusNoContent)
+
+	want := source
+	want.Account = targetKey.Account
+	if got := cp.Router.ReadLease(targetKey); got == nil || *got != want {
+		t.Fatalf("inherited target: got %+v, want %+v", got, want)
+	}
+	sourceKey := model.LeaseKey{PlatformID: id, Account: source.Account}
+	if got := cp.Router.ReadLease(sourceKey); got == nil || *got != source {
+		t.Fatalf("source changed: got %+v, want %+v", got, source)
+	}
+	// An unrelated, even expired, target must not be overwritten by a retry.
+	want.NodeHash = node.HashFromRawOptions([]byte(`{"id":"existing-target"}`)).Hex()
+	want.ExpiryNs = now.Add(-time.Second).UnixNano()
+	if err := cp.Router.UpsertLease(want); err != nil {
+		t.Fatal(err)
+	}
+	post(true, http.StatusConflict)
+	if got := cp.Router.ReadLease(targetKey); got == nil || *got != want {
+		t.Fatalf("existing target overwritten: got %+v, want %+v", got, want)
+	}
 }
