@@ -140,12 +140,6 @@ jobs:
           org.opencontainers.image.source=https://github.com/WesPerez/Resin
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.ref.name=${{ env.SOURCE_REF_NAME }}
-    - name: Select migration and probe checks for this revision
-      id: checks
-      run: |
-        if git log -1 --format=%B | grep -Fxq 'Verify-Fork: state-and-probes'; then
-          echo 'enabled=true' >> "$GITHUB_OUTPUT"
-        fi
     - name: Build and push image
       id: image
       uses: docker/build-push-action@v6
@@ -157,7 +151,7 @@ jobs:
         tags: ghcr.io/wesperez/resin:ci-${{ github.run_id }}-${{ github.run_attempt }}
         labels: ${{ steps.meta.outputs.labels }}
         build-args: |
-          CHECK_FORK=${{ steps.checks.outputs.enabled || 'false' }}
+          CHECK_FORK=${{ inputs.extended == true }}
           VERSION=${{ env.SOURCE_REF_NAME }}
           GIT_COMMIT=${{ github.sha }}
           BUILD_TIME=${{ steps.build_time.outputs.value }}
